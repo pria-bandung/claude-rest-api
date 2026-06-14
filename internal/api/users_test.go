@@ -40,9 +40,37 @@ func (f *fakeRepo) GetByID(ctx context.Context, id int64) (*user.User, error) {
 	return nil, user.ErrUserNotFound
 }
 
+func (f *fakeRepo) List(ctx context.Context, afterID int64, limit int) ([]*user.User, error) {
+	var out []*user.User
+	for _, u := range f.users { // insertion order == ascending id
+		if u.DeletedAt != nil || u.ID <= afterID {
+			continue
+		}
+		out = append(out, cloneUser(u))
+		if len(out) == limit {
+			break
+		}
+	}
+	return out, nil
+}
+
 func cloneUser(u *user.User) *user.User {
 	c := *u
 	return &c
+}
+
+// seedUsers registers n users through the API.
+func seedUsers(t *testing.T, srv http.Handler, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		body := `{"username":"user_` + string(rune('a'+i)) + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("seed %d: status %d body %s", i, rec.Code, rec.Body.String())
+		}
+	}
 }
 
 func newTestServer(repo user.Repository) http.Handler {
@@ -147,6 +175,96 @@ func TestGetUser_NotFound(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// listResponse mirrors the GET /users envelope for decoding in tests.
+type listResponse struct {
+	Data []struct {
+		ID       int64  `json:"id"`
+		Username string `json:"username"`
+	} `json:"data"`
+	NextCursor *string `json:"next_cursor"`
+	HasMore    bool    `json:"has_more"`
+}
+
+func doList(t *testing.T, srv http.Handler, query string) listResponse {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/users"+query, nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list %q: status %d body %s", query, rec.Code, rec.Body.String())
+	}
+	var got listResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	return got
+}
+
+func TestListUsers_FirstPageEnvelope(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	seedUsers(t, srv, 3)
+
+	got := doList(t, srv, "")
+	if len(got.Data) != 3 {
+		t.Errorf("len(data) = %d, want 3", len(got.Data))
+	}
+	if got.HasMore {
+		t.Errorf("has_more = true, want false")
+	}
+	if got.NextCursor != nil {
+		t.Errorf("next_cursor = %v, want null", *got.NextCursor)
+	}
+}
+
+func TestListUsers_PagesViaCursor(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	seedUsers(t, srv, 5)
+
+	page1 := doList(t, srv, "?limit=2")
+	if len(page1.Data) != 2 || page1.Data[0].ID != 1 || page1.Data[1].ID != 2 {
+		t.Fatalf("page1 ids unexpected: %+v", page1.Data)
+	}
+	if !page1.HasMore || page1.NextCursor == nil {
+		t.Fatalf("page1 should have more with a cursor; got has_more=%v cursor=%v", page1.HasMore, page1.NextCursor)
+	}
+
+	page2 := doList(t, srv, "?limit=2&cursor="+*page1.NextCursor)
+	if len(page2.Data) != 2 || page2.Data[0].ID != 3 || page2.Data[1].ID != 4 {
+		t.Fatalf("page2 ids unexpected: %+v", page2.Data)
+	}
+
+	page3 := doList(t, srv, "?limit=2&cursor="+*page2.NextCursor)
+	if len(page3.Data) != 1 || page3.Data[0].ID != 5 {
+		t.Fatalf("page3 ids unexpected: %+v", page3.Data)
+	}
+	if page3.HasMore || page3.NextCursor != nil {
+		t.Errorf("page3 should be last: has_more=%v cursor=%v", page3.HasMore, page3.NextCursor)
+	}
+}
+
+func TestListUsers_BadCursor(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	// "!!!" is valid in a query string but not valid base64.
+	req := httptest.NewRequest(http.MethodGet, "/users?cursor=!!!", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rec.Code)
+	}
+}
+
+func TestListUsers_BadLimit(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	for _, q := range []string{"?limit=0", "?limit=abc", "?limit=101", "?limit=-1"} {
+		req := httptest.NewRequest(http.MethodGet, "/users"+q, nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("limit %q: status = %d, want 400", q, rec.Code)
+		}
 	}
 }
 

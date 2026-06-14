@@ -31,6 +31,14 @@ var ErrUserNotFound = errors.New("user not found")
 type Repository interface {
 	Create(ctx context.Context, u *User) error
 	GetByID(ctx context.Context, id int64) (*User, error)
+	// List returns up to limit active users with id > afterID, ascending by id.
+	List(ctx context.Context, afterID int64, limit int) ([]*User, error)
+}
+
+// ListPage is a single keyset page of users.
+type ListPage struct {
+	Users   []*User
+	HasMore bool
 }
 
 // RegisterInput is the input for registering a new user.
@@ -75,4 +83,18 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*User, error)
 // GetByID returns the active user with the given id, or ErrUserNotFound.
 func (s *Service) GetByID(ctx context.Context, id int64) (*User, error) {
 	return s.repo.GetByID(ctx, id)
+}
+
+// List returns a keyset page of active users with id > afterID. It fetches one
+// extra row to determine whether further pages exist, then trims to limit.
+func (s *Service) List(ctx context.Context, afterID int64, limit int) (*ListPage, error) {
+	rows, err := s.repo.List(ctx, afterID, limit+1)
+	if err != nil {
+		return nil, err
+	}
+	hasMore := len(rows) > limit
+	if hasMore {
+		rows = rows[:limit]
+	}
+	return &ListPage{Users: rows, HasMore: hasMore}, nil
 }

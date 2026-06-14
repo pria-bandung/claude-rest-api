@@ -101,6 +101,58 @@ func TestRepository_GetByID_ExcludesSoftDeleted(t *testing.T) {
 	}
 }
 
+func TestRepository_List_KeysetAndExclusion(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	for _, name := range []string{"u1", "u2", "u3", "u4", "u5"} {
+		if err := repo.Create(ctx, sampleUser(name)); err != nil {
+			t.Fatalf("Create %s: %v", name, err)
+		}
+	}
+	// Soft-delete id=2 so it must be skipped.
+	if _, err := repo.db.ExecContext(ctx,
+		`UPDATE users SET deleted_at = ? WHERE id = ?`,
+		time.Now().UTC().Format(timeFormat), int64(2)); err != nil {
+		t.Fatalf("mark deleted: %v", err)
+	}
+
+	first, err := repo.List(ctx, 0, 3)
+	if err != nil {
+		t.Fatalf("List page1: %v", err)
+	}
+	if got := repoIDs(first); !equalIDs(got, []int64{1, 3, 4}) {
+		t.Errorf("page1 ids = %v, want [1 3 4] (id 2 soft-deleted, ascending)", got)
+	}
+
+	second, err := repo.List(ctx, 4, 3)
+	if err != nil {
+		t.Fatalf("List page2: %v", err)
+	}
+	if got := repoIDs(second); !equalIDs(got, []int64{5}) {
+		t.Errorf("page2 ids = %v, want [5]", got)
+	}
+}
+
+func repoIDs(users []*user.User) []int64 {
+	ids := make([]int64, len(users))
+	for i, u := range users {
+		ids[i] = u.ID
+	}
+	return ids
+}
+
+func equalIDs(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func TestRepository_DuplicateActiveUsername(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()

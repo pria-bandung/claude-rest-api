@@ -15,6 +15,7 @@ func New(svc *user.Service, logger *slog.Logger) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /users", h.register)
+	mux.HandleFunc("GET /users", h.list)
 	mux.HandleFunc("GET /users/{id}", h.getByID)
 
 	return chain(mux,

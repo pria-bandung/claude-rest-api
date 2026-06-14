@@ -68,6 +68,30 @@ func (r *Repository) GetByID(ctx context.Context, id int64) (*user.User, error) 
 	return u, nil
 }
 
+// List returns up to limit active users with id > afterID, ascending by id.
+func (r *Repository) List(ctx context.Context, afterID int64, limit int) ([]*user.User, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, username, description, avatar_url, created_at, updated_at, username_changed_at, deleted_at
+		 FROM users
+		 WHERE deleted_at IS NULL AND id > ?
+		 ORDER BY id ASC
+		 LIMIT ?`, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var users []*user.User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		users = append(users, u)
+	}
+	return users, rows.Err()
+}
+
 // rowScanner is satisfied by *sql.Row and *sql.Rows.
 type rowScanner interface {
 	Scan(dest ...any) error

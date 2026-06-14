@@ -51,6 +51,38 @@ func (f *fakeRepo) GetByID(ctx context.Context, id int64) (*User, error) {
 	return nil, ErrUserNotFound
 }
 
+func (f *fakeRepo) List(ctx context.Context, afterID int64, limit int) ([]*User, error) {
+	var out []*User
+	for _, u := range f.created { // created is in ascending id order
+		if u.DeletedAt != nil || u.ID <= afterID {
+			continue
+		}
+		out = append(out, u)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// seed registers n users and returns them.
+func seed(t *testing.T, svc *Service, n int) []*User {
+	t.Helper()
+	var users []*User
+	for i := 0; i < n; i++ {
+		u, err := svc.Register(context.Background(), RegisterInput{Username: usernameN(i)})
+		if err != nil {
+			t.Fatalf("seed register %d: %v", i, err)
+		}
+		users = append(users, u)
+	}
+	return users
+}
+
+func usernameN(i int) string {
+	return "user_" + string(rune('a'+i))
+}
+
 // fixedClock returns a constant time for deterministic tests.
 func fixedClock(t time.Time) Clock {
 	return func() time.Time { return t }
@@ -183,6 +215,83 @@ func TestGetByID_NotFound(t *testing.T) {
 	if !errors.Is(err, ErrUserNotFound) {
 		t.Errorf("expected ErrUserNotFound, got %v", err)
 	}
+}
+
+func TestList_ShortPageHasNoMore(t *testing.T) {
+	now := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	svc := NewService(&fakeRepo{}, fixedClock(now))
+	seed(t, svc, 3)
+
+	page, err := svc.List(context.Background(), 0, 10)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(page.Users) != 3 {
+		t.Errorf("len(Users) = %d, want 3", len(page.Users))
+	}
+	if page.HasMore {
+		t.Errorf("HasMore = true, want false")
+	}
+}
+
+func TestList_FullPageReportsMore(t *testing.T) {
+	now := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	svc := NewService(&fakeRepo{}, fixedClock(now))
+	seed(t, svc, 5)
+
+	page, err := svc.List(context.Background(), 0, 2)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(page.Users) != 2 {
+		t.Errorf("len(Users) = %d, want 2 (limit)", len(page.Users))
+	}
+	if !page.HasMore {
+		t.Errorf("HasMore = false, want true")
+	}
+	// First page should be the two lowest ids.
+	if page.Users[0].ID != 1 || page.Users[1].ID != 2 {
+		t.Errorf("ids = [%d,%d], want [1,2]", page.Users[0].ID, page.Users[1].ID)
+	}
+}
+
+func TestList_AfterCursorSkipsEarlier(t *testing.T) {
+	now := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	svc := NewService(&fakeRepo{}, fixedClock(now))
+	seed(t, svc, 5)
+
+	page, err := svc.List(context.Background(), 2, 2) // after id=2
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(page.Users) != 2 || page.Users[0].ID != 3 || page.Users[1].ID != 4 {
+		t.Errorf("got ids %v, want [3,4]", idsOf(page.Users))
+	}
+	if !page.HasMore {
+		t.Errorf("HasMore = false, want true (id 5 remains)")
+	}
+}
+
+func TestList_LastPageNoMore(t *testing.T) {
+	now := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	svc := NewService(&fakeRepo{}, fixedClock(now))
+	seed(t, svc, 4)
+
+	page, err := svc.List(context.Background(), 2, 2) // after id=2 -> ids 3,4, none left
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if page.HasMore {
+		t.Errorf("HasMore = true, want false on last page")
+	}
+}
+
+func idsOf(users []*User) []int64 {
+	ids := make([]int64, len(users))
+	for i, u := range users {
+		ids[i] = u.ID
+	}
+	return ids
 }
 
 func TestRegister_UsernameTaken(t *testing.T) {
