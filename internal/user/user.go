@@ -50,6 +50,9 @@ type Repository interface {
 	// ErrUserNotFound if no active user matches, or ErrUsernameTaken on a
 	// username collision with another active user.
 	Update(ctx context.Context, u *User) error
+	// Delete soft-deletes an active user by setting its deletion timestamp. It
+	// returns ErrUserNotFound if no active user matches.
+	Delete(ctx context.Context, id int64, deletedAt time.Time) error
 }
 
 // ListPage is a single keyset page of users.
@@ -142,6 +145,12 @@ func (s *Service) Update(ctx context.Context, id int64, in UpdateInput) (*User, 
 		return nil, err
 	}
 	return existing, nil
+}
+
+// Delete soft-deletes an active user. It returns ErrUserNotFound if the user
+// does not exist or was already deleted.
+func (s *Service) Delete(ctx context.Context, id int64) error {
+	return s.repo.Delete(ctx, id, s.clock().UTC())
 }
 
 // List returns a keyset page of active users with id > afterID. It fetches one

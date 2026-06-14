@@ -18,6 +18,7 @@ func New(svc *user.Service, logger *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /users", h.list)
 	mux.HandleFunc("GET /users/{id}", h.getByID)
 	mux.HandleFunc("PUT /users/{id}", h.update)
+	mux.HandleFunc("DELETE /users/{id}", h.delete)
 
 	return chain(mux,
 		recoverMiddleware(logger),
