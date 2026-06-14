@@ -1,0 +1,78 @@
+package user
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// User is the domain entity. Timestamps are server-controlled.
+type User struct {
+	ID                int64
+	Username          string
+	Description       string
+	AvatarURL         string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	UsernameChangedAt time.Time
+	DeletedAt         *time.Time
+}
+
+// Clock returns the current time. Injected so time-dependent logic is testable.
+type Clock func() time.Time
+
+// ErrUsernameTaken is returned when a username is already held by an active user.
+var ErrUsernameTaken = errors.New("username already taken")
+
+// ErrUserNotFound is returned when no active user matches the lookup.
+var ErrUserNotFound = errors.New("user not found")
+
+// Repository persists users. It grows across slices.
+type Repository interface {
+	Create(ctx context.Context, u *User) error
+	GetByID(ctx context.Context, id int64) (*User, error)
+}
+
+// RegisterInput is the input for registering a new user.
+type RegisterInput struct {
+	Username    string
+	Description string
+	AvatarURL   string
+}
+
+// Service holds the business rules for users.
+type Service struct {
+	repo  Repository
+	clock Clock
+}
+
+// NewService constructs a Service.
+func NewService(repo Repository, clock Clock) *Service {
+	return &Service{repo: repo, clock: clock}
+}
+
+// Register creates a new user with server-controlled timestamps.
+func (s *Service) Register(ctx context.Context, in RegisterInput) (*User, error) {
+	norm, err := validateProfile(in.Username, in.Description, in.AvatarURL)
+	if err != nil {
+		return nil, err
+	}
+	now := s.clock().UTC()
+	u := &User{
+		Username:          norm.Username,
+		Description:       norm.Description,
+		AvatarURL:         norm.AvatarURL,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+		UsernameChangedAt: now,
+	}
+	if err := s.repo.Create(ctx, u); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// GetByID returns the active user with the given id, or ErrUserNotFound.
+func (s *Service) GetByID(ctx context.Context, id int64) (*User, error) {
+	return s.repo.GetByID(ctx, id)
+}
