@@ -19,10 +19,17 @@ func (e *ValidationError) Error() string {
 	return fmt.Sprintf("validation failed: %v", e.Fields)
 }
 
+// profile holds the normalized, validated editable user fields.
+type profile struct {
+	username    string
+	description string
+	avatarURL   string
+}
+
 // validateProfile validates the editable user fields, collecting all errors at
-// once. It returns a *ValidationError or nil. It returns the normalized
-// (trimmed) values to store.
-func validateProfile(username, description, avatarURL string) (norm RegisterInput, err error) {
+// once. It returns a *ValidationError or nil, plus the normalized (trimmed)
+// values to store.
+func validateProfile(username, description, avatarURL string) (profile, error) {
 	fields := map[string]string{}
 
 	username = strings.TrimSpace(username)
@@ -44,9 +51,9 @@ func validateProfile(username, description, avatarURL string) (norm RegisterInpu
 	}
 
 	if len(fields) > 0 {
-		return RegisterInput{}, &ValidationError{Fields: fields}
+		return profile{}, &ValidationError{Fields: fields}
 	}
-	return RegisterInput{Username: username, Description: description, AvatarURL: avatarURL}, nil
+	return profile{username: username, description: description, avatarURL: avatarURL}, nil
 }
 
 func isValidHTTPURL(raw string) bool {

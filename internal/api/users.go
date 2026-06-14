@@ -14,7 +14,7 @@ type handlers struct {
 }
 
 func (h *handlers) register(w http.ResponseWriter, r *http.Request) {
-	var req registerRequest
+	var req profileRequest
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
@@ -64,6 +64,33 @@ func (h *handlers) list(w http.ResponseWriter, r *http.Request) {
 		resp.NextCursor = &cursor
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *handlers) update(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeDomainError(w, user.ErrUserNotFound)
+		return
+	}
+
+	var req profileRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "request body is not valid JSON", nil)
+		return
+	}
+
+	u, err := h.svc.Update(r.Context(), id, user.UpdateInput{
+		Username:    req.Username,
+		Description: req.Description,
+		AvatarURL:   req.AvatarURL,
+	})
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toUserResponse(u))
 }
 
 func (h *handlers) getByID(w http.ResponseWriter, r *http.Request) {

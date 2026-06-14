@@ -153,6 +153,77 @@ func equalIDs(a, b []int64) bool {
 	return true
 }
 
+func TestRepository_Update_Persists(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	u := sampleUser("alice")
+	if err := repo.Create(ctx, u); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	u.Username = "alice2"
+	u.Description = "changed"
+	u.UpdatedAt = u.UpdatedAt.Add(time.Hour)
+	if err := repo.Update(ctx, u); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	got, err := repo.GetByID(ctx, u.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if got.Username != "alice2" || got.Description != "changed" {
+		t.Errorf("not persisted: %+v", got)
+	}
+	if !got.UpdatedAt.Equal(u.UpdatedAt) {
+		t.Errorf("UpdatedAt = %v, want %v", got.UpdatedAt, u.UpdatedAt)
+	}
+}
+
+func TestRepository_Update_NotFound(t *testing.T) {
+	repo := newTestRepo(t)
+	ghost := sampleUser("ghost")
+	ghost.ID = 999
+	if err := repo.Update(context.Background(), ghost); !errors.Is(err, user.ErrUserNotFound) {
+		t.Errorf("expected ErrUserNotFound, got %v", err)
+	}
+}
+
+func TestRepository_Update_SoftDeletedIsNotFound(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	u := sampleUser("alice")
+	if err := repo.Create(ctx, u); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := repo.db.ExecContext(ctx,
+		`UPDATE users SET deleted_at = ? WHERE id = ?`,
+		time.Now().UTC().Format(timeFormat), u.ID); err != nil {
+		t.Fatalf("mark deleted: %v", err)
+	}
+	u.Description = "should not apply"
+	if err := repo.Update(ctx, u); !errors.Is(err, user.ErrUserNotFound) {
+		t.Errorf("expected ErrUserNotFound for soft-deleted, got %v", err)
+	}
+}
+
+func TestRepository_Update_UsernameTaken(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	if err := repo.Create(ctx, sampleUser("alice")); err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+	bob := sampleUser("bob")
+	if err := repo.Create(ctx, bob); err != nil {
+		t.Fatalf("create bob: %v", err)
+	}
+
+	bob.Username = "alice"
+	if err := repo.Update(ctx, bob); !errors.Is(err, user.ErrUsernameTaken) {
+		t.Errorf("expected ErrUsernameTaken, got %v", err)
+	}
+}
+
 func TestRepository_DuplicateActiveUsername(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()

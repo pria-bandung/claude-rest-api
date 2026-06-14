@@ -33,6 +33,10 @@ type Repository interface {
 	GetByID(ctx context.Context, id int64) (*User, error)
 	// List returns up to limit active users with id > afterID, ascending by id.
 	List(ctx context.Context, afterID int64, limit int) ([]*User, error)
+	// Update persists changes to an existing active user. It returns
+	// ErrUserNotFound if no active user matches, or ErrUsernameTaken on a
+	// username collision with another active user.
+	Update(ctx context.Context, u *User) error
 }
 
 // ListPage is a single keyset page of users.
@@ -43,6 +47,13 @@ type ListPage struct {
 
 // RegisterInput is the input for registering a new user.
 type RegisterInput struct {
+	Username    string
+	Description string
+	AvatarURL   string
+}
+
+// UpdateInput is the full-replace input for updating a user.
+type UpdateInput struct {
 	Username    string
 	Description string
 	AvatarURL   string
@@ -61,15 +72,15 @@ func NewService(repo Repository, clock Clock) *Service {
 
 // Register creates a new user with server-controlled timestamps.
 func (s *Service) Register(ctx context.Context, in RegisterInput) (*User, error) {
-	norm, err := validateProfile(in.Username, in.Description, in.AvatarURL)
+	p, err := validateProfile(in.Username, in.Description, in.AvatarURL)
 	if err != nil {
 		return nil, err
 	}
 	now := s.clock().UTC()
 	u := &User{
-		Username:          norm.Username,
-		Description:       norm.Description,
-		AvatarURL:         norm.AvatarURL,
+		Username:          p.username,
+		Description:       p.description,
+		AvatarURL:         p.avatarURL,
 		CreatedAt:         now,
 		UpdatedAt:         now,
 		UsernameChangedAt: now,
@@ -83,6 +94,30 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*User, error)
 // GetByID returns the active user with the given id, or ErrUserNotFound.
 func (s *Service) GetByID(ctx context.Context, id int64) (*User, error) {
 	return s.repo.GetByID(ctx, id)
+}
+
+// Update applies a full-replace update to an existing active user. id,
+// created_at and username_changed_at are preserved; updated_at is bumped.
+func (s *Service) Update(ctx context.Context, id int64, in UpdateInput) (*User, error) {
+	existing, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	p, err := validateProfile(in.Username, in.Description, in.AvatarURL)
+	if err != nil {
+		return nil, err
+	}
+
+	existing.Username = p.username
+	existing.Description = p.description
+	existing.AvatarURL = p.avatarURL
+	existing.UpdatedAt = s.clock().UTC()
+
+	if err := s.repo.Update(ctx, existing); err != nil {
+		return nil, err
+	}
+	return existing, nil
 }
 
 // List returns a keyset page of active users with id > afterID. It fetches one
