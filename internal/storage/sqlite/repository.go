@@ -68,6 +68,37 @@ func (r *Repository) GetByID(ctx context.Context, id int64) (*user.User, error) 
 	return u, nil
 }
 
+// Update persists changes to an existing active user. It returns
+// user.ErrUserNotFound when no active row matches, and user.ErrUsernameTaken on
+// a username collision with another active user.
+func (r *Repository) Update(ctx context.Context, u *user.User) error {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE users
+		 SET username = ?, description = ?, avatar_url = ?, updated_at = ?, username_changed_at = ?
+		 WHERE id = ? AND deleted_at IS NULL`,
+		u.Username,
+		u.Description,
+		u.AvatarURL,
+		u.UpdatedAt.UTC().Format(timeFormat),
+		u.UsernameChangedAt.UTC().Format(timeFormat),
+		u.ID,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return user.ErrUsernameTaken
+		}
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return user.ErrUserNotFound
+	}
+	return nil
+}
+
 // List returns up to limit active users with id > afterID, ascending by id.
 func (r *Repository) List(ctx context.Context, afterID int64, limit int) ([]*user.User, error) {
 	rows, err := r.db.QueryContext(ctx,

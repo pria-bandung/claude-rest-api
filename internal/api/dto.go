@@ -6,8 +6,8 @@ import (
 	"github.com/pria-bandung/claude-rest-api/internal/user"
 )
 
-// registerRequest is the POST /users request body.
-type registerRequest struct {
+// profileRequest is the editable-fields body shared by POST and PUT /users.
+type profileRequest struct {
 	Username    string `json:"username"`
 	Description string `json:"description"`
 	AvatarURL   string `json:"avatar_url"`

@@ -51,6 +51,29 @@ func (f *fakeRepo) GetByID(ctx context.Context, id int64) (*User, error) {
 	return nil, ErrUserNotFound
 }
 
+func (f *fakeRepo) Update(ctx context.Context, u *User) error {
+	var target *User
+	for _, existing := range f.created {
+		if existing.ID == u.ID && existing.DeletedAt == nil {
+			target = existing
+			continue
+		}
+		// Uniqueness among other active users.
+		if existing.DeletedAt == nil && existing.Username == u.Username && existing.ID != u.ID {
+			return ErrUsernameTaken
+		}
+	}
+	if target == nil {
+		return ErrUserNotFound
+	}
+	target.Username = u.Username
+	target.Description = u.Description
+	target.AvatarURL = u.AvatarURL
+	target.UpdatedAt = u.UpdatedAt
+	target.UsernameChangedAt = u.UsernameChangedAt
+	return nil
+}
+
 func (f *fakeRepo) List(ctx context.Context, afterID int64, limit int) ([]*User, error) {
 	var out []*User
 	for _, u := range f.created { // created is in ascending id order
@@ -292,6 +315,79 @@ func idsOf(users []*User) []int64 {
 		ids[i] = u.ID
 	}
 	return ids
+}
+
+func TestUpdate_ReplacesFieldsAndBumpsUpdatedAt(t *testing.T) {
+	t0 := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	t1 := t0.Add(48 * time.Hour)
+	repo := &fakeRepo{}
+	created, err := NewService(repo, fixedClock(t0)).Register(context.Background(), validInput())
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	updated, err := NewService(repo, fixedClock(t1)).Update(context.Background(), created.ID, UpdateInput{
+		Username:    "alice2",
+		Description: "changed",
+		AvatarURL:   "https://e.com/new.png",
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if updated.ID != created.ID {
+		t.Errorf("ID changed: got %d want %d", updated.ID, created.ID)
+	}
+	if updated.Username != "alice2" || updated.Description != "changed" || updated.AvatarURL != "https://e.com/new.png" {
+		t.Errorf("fields not replaced: %+v", updated)
+	}
+	if !updated.CreatedAt.Equal(t0) {
+		t.Errorf("CreatedAt = %v, want preserved %v", updated.CreatedAt, t0)
+	}
+	if !updated.UpdatedAt.Equal(t1) {
+		t.Errorf("UpdatedAt = %v, want bumped %v", updated.UpdatedAt, t1)
+	}
+}
+
+func TestUpdate_NotFound(t *testing.T) {
+	now := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	svc := NewService(&fakeRepo{}, fixedClock(now))
+	_, err := svc.Update(context.Background(), 999, UpdateInput{Username: "ghost"})
+	if !errors.Is(err, ErrUserNotFound) {
+		t.Errorf("expected ErrUserNotFound, got %v", err)
+	}
+}
+
+func TestUpdate_InvalidFields(t *testing.T) {
+	t0 := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	repo := &fakeRepo{}
+	created, _ := NewService(repo, fixedClock(t0)).Register(context.Background(), validInput())
+
+	_, err := NewService(repo, fixedClock(t0)).Update(context.Background(), created.ID, UpdateInput{Username: "a!"})
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("expected *ValidationError, got %v", err)
+	}
+	if _, ok := ve.Fields["username"]; !ok {
+		t.Errorf("expected username field error, got %v", ve.Fields)
+	}
+}
+
+func TestUpdate_UsernameTakenByAnotherActiveUser(t *testing.T) {
+	t0 := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	repo := &fakeRepo{}
+	svc := NewService(repo, fixedClock(t0))
+	if _, err := svc.Register(context.Background(), RegisterInput{Username: "alice"}); err != nil {
+		t.Fatalf("register alice: %v", err)
+	}
+	bob, err := svc.Register(context.Background(), RegisterInput{Username: "bob"})
+	if err != nil {
+		t.Fatalf("register bob: %v", err)
+	}
+
+	_, err = svc.Update(context.Background(), bob.ID, UpdateInput{Username: "alice"})
+	if !errors.Is(err, ErrUsernameTaken) {
+		t.Errorf("expected ErrUsernameTaken, got %v", err)
+	}
 }
 
 func TestRegister_UsernameTaken(t *testing.T) {

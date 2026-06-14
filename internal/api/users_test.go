@@ -40,6 +40,28 @@ func (f *fakeRepo) GetByID(ctx context.Context, id int64) (*user.User, error) {
 	return nil, user.ErrUserNotFound
 }
 
+func (f *fakeRepo) Update(ctx context.Context, u *user.User) error {
+	var target *user.User
+	for _, existing := range f.users {
+		if existing.ID == u.ID && existing.DeletedAt == nil {
+			target = existing
+			continue
+		}
+		if existing.DeletedAt == nil && existing.Username == u.Username && existing.ID != u.ID {
+			return user.ErrUsernameTaken
+		}
+	}
+	if target == nil {
+		return user.ErrUserNotFound
+	}
+	target.Username = u.Username
+	target.Description = u.Description
+	target.AvatarURL = u.AvatarURL
+	target.UpdatedAt = u.UpdatedAt
+	target.UsernameChangedAt = u.UsernameChangedAt
+	return nil
+}
+
 func (f *fakeRepo) List(ctx context.Context, afterID int64, limit int) ([]*user.User, error) {
 	var out []*user.User
 	for _, u := range f.users { // insertion order == ascending id
@@ -265,6 +287,70 @@ func TestListUsers_BadLimit(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("limit %q: status = %d, want 400", q, rec.Code)
 		}
+	}
+}
+
+func doPut(t *testing.T, srv http.Handler, id, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPut, "/users/"+id, strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestPutUser_Updated(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	seedUsers(t, srv, 1) // user_a, id 1
+
+	rec := doPut(t, srv, "1", `{"username":"renamed","description":"new","avatar_url":"https://e.com/x.png"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		ID          int64  `json:"id"`
+		Username    string `json:"username"`
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.ID != 1 || got.Username != "renamed" || got.Description != "new" {
+		t.Errorf("got %+v, want id=1 username=renamed description=new", got)
+	}
+}
+
+func TestPutUser_NotFound(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	rec := doPut(t, srv, "999", `{"username":"ghost"}`)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutUser_ValidationError(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	seedUsers(t, srv, 1)
+	rec := doPut(t, srv, "1", `{"username":"a!"}`)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("status = %d, want 422; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutUser_MalformedJSON(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	seedUsers(t, srv, 1)
+	rec := doPut(t, srv, "1", `{bad`)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rec.Code)
+	}
+}
+
+func TestPutUser_Conflict(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	seedUsers(t, srv, 2) // user_a (id1), user_b (id2)
+	rec := doPut(t, srv, "2", `{"username":"user_a"}`)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
 	}
 }
 
