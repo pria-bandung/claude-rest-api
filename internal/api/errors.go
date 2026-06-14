@@ -34,9 +34,14 @@ func writeError(w http.ResponseWriter, status int, code, message string, fields 
 // through, keeping them thin.
 func writeDomainError(w http.ResponseWriter, err error) {
 	var ve *user.ValidationError
+	var tooSoon *user.UsernameChangeTooSoonError
 	switch {
 	case errors.As(err, &ve):
 		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "request validation failed", ve.Fields)
+	case errors.As(err, &tooSoon):
+		w.Header().Set("Retry-After", tooSoon.RetryAt.UTC().Format(http.TimeFormat))
+		writeError(w, http.StatusTooManyRequests, "username_change_rate_limited",
+			"username can only be changed once every 24 hours", nil)
 	case errors.Is(err, user.ErrUsernameTaken):
 		writeError(w, http.StatusConflict, "username_taken", "username already taken", nil)
 	case errors.Is(err, user.ErrUserNotFound):

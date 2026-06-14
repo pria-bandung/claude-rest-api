@@ -95,8 +95,21 @@ func seedUsers(t *testing.T, srv http.Handler, n int) {
 	}
 }
 
+var baseTime = time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+
 func newTestServer(repo user.Repository) http.Handler {
-	clock := func() time.Time { return time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC) }
+	return newTestServerClocked(repo, func() time.Time { return baseTime })
+}
+
+// testClock is an advanceable clock for time-dependent handler tests.
+type testClock struct{ t time.Time }
+
+func (c *testClock) now() time.Time { return c.t }
+func (c *testClock) advance(d time.Duration) {
+	c.t = c.t.Add(d)
+}
+
+func newTestServerClocked(repo user.Repository, clock func() time.Time) http.Handler {
 	svc := user.NewService(repo, clock)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return New(svc, logger)
@@ -299,8 +312,10 @@ func doPut(t *testing.T, srv http.Handler, id, body string) *httptest.ResponseRe
 }
 
 func TestPutUser_Updated(t *testing.T) {
-	srv := newTestServer(&fakeRepo{})
-	seedUsers(t, srv, 1) // user_a, id 1
+	clk := &testClock{t: baseTime}
+	srv := newTestServerClocked(&fakeRepo{}, clk.now)
+	seedUsers(t, srv, 1)        // user_a, id 1
+	clk.advance(25 * time.Hour) // past the username cooldown
 
 	rec := doPut(t, srv, "1", `{"username":"renamed","description":"new","avatar_url":"https://e.com/x.png"}`)
 	if rec.Code != http.StatusOK {
@@ -346,11 +361,48 @@ func TestPutUser_MalformedJSON(t *testing.T) {
 }
 
 func TestPutUser_Conflict(t *testing.T) {
-	srv := newTestServer(&fakeRepo{})
-	seedUsers(t, srv, 2) // user_a (id1), user_b (id2)
+	clk := &testClock{t: baseTime}
+	srv := newTestServerClocked(&fakeRepo{}, clk.now)
+	seedUsers(t, srv, 2)        // user_a (id1), user_b (id2)
+	clk.advance(25 * time.Hour) // past the cooldown so the conflict is what's tested
 	rec := doPut(t, srv, "2", `{"username":"user_a"}`)
 	if rec.Code != http.StatusConflict {
 		t.Errorf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutUser_UsernameChangeRateLimited(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	seedUsers(t, srv, 1) // user_a created at the server's fixed clock time
+
+	// Changing the username immediately (same instant) is within the 24h window.
+	rec := doPut(t, srv, "1", `{"username":"renamed"}`)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Errorf("expected a Retry-After header on 429")
+	}
+	var env struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if env.Error.Code != "username_change_rate_limited" {
+		t.Errorf("code = %q, want username_change_rate_limited", env.Error.Code)
+	}
+}
+
+func TestPutUser_NonUsernameChangeNotRateLimited(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	seedUsers(t, srv, 1)
+	// Keeping the same username while editing description must succeed.
+	rec := doPut(t, srv, "1", `{"username":"user_a","description":"changed"}`)
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
 }
 
