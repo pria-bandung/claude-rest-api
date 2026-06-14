@@ -24,6 +24,13 @@ type userResponse struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// listUsersResponse is the GET /users envelope.
+type listUsersResponse struct {
+	Data       []userResponse `json:"data"`
+	NextCursor *string        `json:"next_cursor"`
+	HasMore    bool           `json:"has_more"`
+}
+
 func toUserResponse(u *user.User) userResponse {
 	return userResponse{
 		ID:          u.ID,

@@ -36,6 +36,36 @@ func (h *handlers) register(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toUserResponse(u))
 }
 
+func (h *handlers) list(w http.ResponseWriter, r *http.Request) {
+	limit, err := parseLimit(r.URL.Query().Get("limit"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be an integer between 1 and 100", nil)
+		return
+	}
+	afterID, err := decodeCursor(r.URL.Query().Get("cursor"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_cursor", "cursor is not a valid pagination token", nil)
+		return
+	}
+
+	page, err := h.svc.List(r.Context(), afterID, limit)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	data := make([]userResponse, len(page.Users))
+	for i, u := range page.Users {
+		data[i] = toUserResponse(u)
+	}
+	resp := listUsersResponse{Data: data, HasMore: page.HasMore}
+	if page.HasMore && len(page.Users) > 0 {
+		cursor := encodeCursor(page.Users[len(page.Users)-1].ID)
+		resp.NextCursor = &cursor
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (h *handlers) getByID(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
