@@ -384,9 +384,101 @@ func TestUpdate_UsernameTakenByAnotherActiveUser(t *testing.T) {
 		t.Fatalf("register bob: %v", err)
 	}
 
-	_, err = svc.Update(context.Background(), bob.ID, UpdateInput{Username: "alice"})
+	// Change after the cooldown window so the conflict (not the cooldown) is
+	// what's exercised here.
+	t1 := t0.Add(25 * time.Hour)
+	_, err = NewService(repo, fixedClock(t1)).Update(context.Background(), bob.ID, UpdateInput{Username: "alice"})
 	if !errors.Is(err, ErrUsernameTaken) {
 		t.Errorf("expected ErrUsernameTaken, got %v", err)
+	}
+}
+
+func TestUpdate_UsernameChangeBlockedWithinCooldown(t *testing.T) {
+	t0 := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	repo := &fakeRepo{}
+	created, err := NewService(repo, fixedClock(t0)).Register(context.Background(), RegisterInput{
+		Username:    "alice",
+		Description: "orig",
+	})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	t1 := t0.Add(23 * time.Hour) // still within the 24h window
+	_, err = NewService(repo, fixedClock(t1)).Update(context.Background(), created.ID, UpdateInput{
+		Username:    "alice2",
+		Description: "changed",
+	})
+
+	var tooSoon *UsernameChangeTooSoonError
+	if !errors.As(err, &tooSoon) {
+		t.Fatalf("expected *UsernameChangeTooSoonError, got %v", err)
+	}
+	if !tooSoon.RetryAt.Equal(t0.Add(24 * time.Hour)) {
+		t.Errorf("RetryAt = %v, want %v", tooSoon.RetryAt, t0.Add(24*time.Hour))
+	}
+
+	// Atomic: nothing was applied — neither username nor description changed.
+	after, err := NewService(repo, fixedClock(t1)).GetByID(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if after.Username != "alice" || after.Description != "orig" {
+		t.Errorf("blocked update leaked changes: %+v", after)
+	}
+}
+
+func TestUpdate_UsernameChangeAllowedAfterCooldown(t *testing.T) {
+	t0 := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	repo := &fakeRepo{}
+	created, _ := NewService(repo, fixedClock(t0)).Register(context.Background(), RegisterInput{Username: "alice"})
+
+	t1 := t0.Add(25 * time.Hour)
+	updated, err := NewService(repo, fixedClock(t1)).Update(context.Background(), created.ID, UpdateInput{Username: "alice2"})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if updated.Username != "alice2" {
+		t.Errorf("Username = %q, want alice2", updated.Username)
+	}
+	if !updated.UsernameChangedAt.Equal(t1) {
+		t.Errorf("UsernameChangedAt = %v, want reset to %v", updated.UsernameChangedAt, t1)
+	}
+}
+
+func TestUpdate_SameUsernameNotSubjectToCooldown(t *testing.T) {
+	t0 := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	repo := &fakeRepo{}
+	created, _ := NewService(repo, fixedClock(t0)).Register(context.Background(), RegisterInput{
+		Username:    "alice",
+		Description: "orig",
+	})
+
+	t1 := t0.Add(1 * time.Hour) // well within cooldown
+	updated, err := NewService(repo, fixedClock(t1)).Update(context.Background(), created.ID, UpdateInput{
+		Username:    "alice", // unchanged
+		Description: "changed",
+	})
+	if err != nil {
+		t.Fatalf("expected same-username update to succeed, got %v", err)
+	}
+	if updated.Description != "changed" {
+		t.Errorf("Description = %q, want changed", updated.Description)
+	}
+	// username_changed_at must NOT move when the username did not change.
+	if !updated.UsernameChangedAt.Equal(t0) {
+		t.Errorf("UsernameChangedAt = %v, want unchanged %v", updated.UsernameChangedAt, t0)
+	}
+}
+
+func TestUpdate_UsernameChangeAllowedExactlyAtBoundary(t *testing.T) {
+	t0 := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	repo := &fakeRepo{}
+	created, _ := NewService(repo, fixedClock(t0)).Register(context.Background(), RegisterInput{Username: "alice"})
+
+	t1 := t0.Add(usernameChangeCooldown) // exactly 24h later
+	if _, err := NewService(repo, fixedClock(t1)).Update(context.Background(), created.ID, UpdateInput{Username: "alice2"}); err != nil {
+		t.Errorf("expected change at exactly the boundary to be allowed, got %v", err)
 	}
 }
 

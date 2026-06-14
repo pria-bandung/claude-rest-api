@@ -27,6 +27,19 @@ var ErrUsernameTaken = errors.New("username already taken")
 // ErrUserNotFound is returned when no active user matches the lookup.
 var ErrUserNotFound = errors.New("user not found")
 
+// usernameChangeCooldown is the minimum interval between username changes.
+const usernameChangeCooldown = 24 * time.Hour
+
+// UsernameChangeTooSoonError is returned when a username change is attempted
+// before the cooldown has elapsed. RetryAt is when the next change is allowed.
+type UsernameChangeTooSoonError struct {
+	RetryAt time.Time
+}
+
+func (e *UsernameChangeTooSoonError) Error() string {
+	return "username can next be changed at " + e.RetryAt.Format(time.RFC3339)
+}
+
 // Repository persists users. It grows across slices.
 type Repository interface {
 	Create(ctx context.Context, u *User) error
@@ -109,10 +122,21 @@ func (s *Service) Update(ctx context.Context, id int64, in UpdateInput) (*User, 
 		return nil, err
 	}
 
+	now := s.clock().UTC()
+
+	// The cooldown applies only when the username actually changes. A blocked
+	// change fails the whole update — no other field is applied.
+	if p.username != existing.Username {
+		if retryAt := existing.UsernameChangedAt.Add(usernameChangeCooldown); now.Before(retryAt) {
+			return nil, &UsernameChangeTooSoonError{RetryAt: retryAt}
+		}
+		existing.UsernameChangedAt = now
+	}
+
 	existing.Username = p.username
 	existing.Description = p.description
 	existing.AvatarURL = p.avatarURL
-	existing.UpdatedAt = s.clock().UTC()
+	existing.UpdatedAt = now
 
 	if err := s.repo.Update(ctx, existing); err != nil {
 		return nil, err
