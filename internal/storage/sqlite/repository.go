@@ -99,6 +99,25 @@ func (r *Repository) Update(ctx context.Context, u *user.User) error {
 	return nil
 }
 
+// Delete soft-deletes an active user by setting deleted_at. It returns
+// user.ErrUserNotFound when no active row matches.
+func (r *Repository) Delete(ctx context.Context, id int64, deletedAt time.Time) error {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE users SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`,
+		deletedAt.UTC().Format(timeFormat), id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return user.ErrUserNotFound
+	}
+	return nil
+}
+
 // List returns up to limit active users with id > afterID, ascending by id.
 func (r *Repository) List(ctx context.Context, afterID int64, limit int) ([]*user.User, error) {
 	rows, err := r.db.QueryContext(ctx,

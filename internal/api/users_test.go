@@ -25,6 +25,12 @@ func (f *fakeRepo) Create(ctx context.Context, u *user.User) error {
 	if f.taken {
 		return user.ErrUsernameTaken
 	}
+	// Uniqueness applies only among active users (mirrors the partial index).
+	for _, existing := range f.users {
+		if existing.DeletedAt == nil && existing.Username == u.Username {
+			return user.ErrUsernameTaken
+		}
+	}
 	f.nextID++
 	u.ID = f.nextID
 	f.users = append(f.users, cloneUser(u))
@@ -60,6 +66,17 @@ func (f *fakeRepo) Update(ctx context.Context, u *user.User) error {
 	target.UpdatedAt = u.UpdatedAt
 	target.UsernameChangedAt = u.UsernameChangedAt
 	return nil
+}
+
+func (f *fakeRepo) Delete(ctx context.Context, id int64, deletedAt time.Time) error {
+	for _, u := range f.users {
+		if u.ID == id && u.DeletedAt == nil {
+			t := deletedAt
+			u.DeletedAt = &t
+			return nil
+		}
+	}
+	return user.ErrUserNotFound
 }
 
 func (f *fakeRepo) List(ctx context.Context, afterID int64, limit int) ([]*user.User, error) {
@@ -403,6 +420,85 @@ func TestPutUser_NonUsernameChangeNotRateLimited(t *testing.T) {
 	rec := doPut(t, srv, "1", `{"username":"user_a","description":"changed"}`)
 	if rec.Code != http.StatusOK {
 		t.Errorf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDeleteUser_NoContent(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	seedUsers(t, srv, 1)
+
+	req := httptest.NewRequest(http.MethodDelete, "/users/1", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.Len() != 0 {
+		t.Errorf("expected empty body, got %q", rec.Body.String())
+	}
+	// Now gone from reads.
+	get := httptest.NewRequest(http.MethodGet, "/users/1", nil)
+	grec := httptest.NewRecorder()
+	srv.ServeHTTP(grec, get)
+	if grec.Code != http.StatusNotFound {
+		t.Errorf("GET after delete = %d, want 404", grec.Code)
+	}
+}
+
+func TestDeleteUser_NotFoundAndAlreadyDeleted(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	seedUsers(t, srv, 1)
+
+	del := func() int {
+		req := httptest.NewRequest(http.MethodDelete, "/users/1", nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := del(); code != http.StatusNoContent {
+		t.Fatalf("first delete = %d, want 204", code)
+	}
+	if code := del(); code != http.StatusNotFound {
+		t.Errorf("second delete = %d, want 404", code)
+	}
+
+	missing := httptest.NewRequest(http.MethodDelete, "/users/999", nil)
+	mrec := httptest.NewRecorder()
+	srv.ServeHTTP(mrec, missing)
+	if mrec.Code != http.StatusNotFound {
+		t.Errorf("delete missing = %d, want 404", mrec.Code)
+	}
+}
+
+func TestDeleteUser_FreesUsernameAndExcludesFromList(t *testing.T) {
+	srv := newTestServer(&fakeRepo{})
+	seedUsers(t, srv, 1) // user_a, id 1
+
+	// Re-registering before delete must conflict.
+	pre := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(`{"username":"user_a"}`))
+	prerec := httptest.NewRecorder()
+	srv.ServeHTTP(prerec, pre)
+	if prerec.Code != http.StatusConflict {
+		t.Fatalf("pre-delete re-register = %d, want 409", prerec.Code)
+	}
+
+	// Delete, then the username is free again.
+	del := httptest.NewRequest(http.MethodDelete, "/users/1", nil)
+	srv.ServeHTTP(httptest.NewRecorder(), del)
+
+	post := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(`{"username":"user_a"}`))
+	postrec := httptest.NewRecorder()
+	srv.ServeHTTP(postrec, post)
+	if postrec.Code != http.StatusCreated {
+		t.Fatalf("post-delete re-register = %d, want 201; body=%s", postrec.Code, postrec.Body.String())
+	}
+
+	// The deleted user must not appear in the list (only the new one).
+	list := doList(t, srv, "")
+	for _, u := range list.Data {
+		if u.ID == 1 {
+			t.Errorf("soft-deleted user id=1 still appears in list")
+		}
 	}
 }
 

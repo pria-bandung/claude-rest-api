@@ -224,6 +224,72 @@ func TestRepository_Update_UsernameTaken(t *testing.T) {
 	}
 }
 
+func TestRepository_Delete_SoftDeletesAndExcludes(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	u := sampleUser("alice")
+	if err := repo.Create(ctx, u); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	if err := repo.Delete(ctx, u.ID, time.Now().UTC()); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	// Excluded from reads.
+	if _, err := repo.GetByID(ctx, u.ID); !errors.Is(err, user.ErrUserNotFound) {
+		t.Errorf("GetByID after delete = %v, want ErrUserNotFound", err)
+	}
+	// Row physically remains with deleted_at set.
+	var count int
+	if err := repo.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM users WHERE id = ? AND deleted_at IS NOT NULL`, u.ID).Scan(&count); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("expected the soft-deleted row to remain, count = %d", count)
+	}
+}
+
+func TestRepository_Delete_NotFoundAndAlreadyDeleted(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	if err := repo.Delete(ctx, 999, time.Now().UTC()); !errors.Is(err, user.ErrUserNotFound) {
+		t.Errorf("delete missing = %v, want ErrUserNotFound", err)
+	}
+
+	u := sampleUser("alice")
+	if err := repo.Create(ctx, u); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := repo.Delete(ctx, u.ID, time.Now().UTC()); err != nil {
+		t.Fatalf("first Delete: %v", err)
+	}
+	if err := repo.Delete(ctx, u.ID, time.Now().UTC()); !errors.Is(err, user.ErrUserNotFound) {
+		t.Errorf("second Delete = %v, want ErrUserNotFound", err)
+	}
+}
+
+func TestRepository_Delete_FreesUsernameForReuse(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	first := sampleUser("alice")
+	if err := repo.Create(ctx, first); err != nil {
+		t.Fatalf("create first: %v", err)
+	}
+	if err := repo.Delete(ctx, first.ID, time.Now().UTC()); err != nil {
+		t.Fatalf("delete first: %v", err)
+	}
+
+	// Reusing the freed username must succeed (partial unique index on active rows).
+	second := sampleUser("alice")
+	if err := repo.Create(ctx, second); err != nil {
+		t.Errorf("expected to reuse freed username, got %v", err)
+	}
+	if second.ID == first.ID {
+		t.Errorf("expected a new id for the reused username")
+	}
+}
+
 func TestRepository_DuplicateActiveUsername(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()

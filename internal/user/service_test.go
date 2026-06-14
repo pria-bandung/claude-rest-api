@@ -74,6 +74,17 @@ func (f *fakeRepo) Update(ctx context.Context, u *User) error {
 	return nil
 }
 
+func (f *fakeRepo) Delete(ctx context.Context, id int64, deletedAt time.Time) error {
+	for _, u := range f.created {
+		if u.ID == id && u.DeletedAt == nil {
+			t := deletedAt
+			u.DeletedAt = &t
+			return nil
+		}
+	}
+	return ErrUserNotFound
+}
+
 func (f *fakeRepo) List(ctx context.Context, afterID int64, limit int) ([]*User, error) {
 	var out []*User
 	for _, u := range f.created { // created is in ascending id order
@@ -479,6 +490,42 @@ func TestUpdate_UsernameChangeAllowedExactlyAtBoundary(t *testing.T) {
 	t1 := t0.Add(usernameChangeCooldown) // exactly 24h later
 	if _, err := NewService(repo, fixedClock(t1)).Update(context.Background(), created.ID, UpdateInput{Username: "alice2"}); err != nil {
 		t.Errorf("expected change at exactly the boundary to be allowed, got %v", err)
+	}
+}
+
+func TestDelete_ThenNotFound(t *testing.T) {
+	now := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	repo := &fakeRepo{}
+	svc := NewService(repo, fixedClock(now))
+	created, _ := svc.Register(context.Background(), validInput())
+
+	if err := svc.Delete(context.Background(), created.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := svc.GetByID(context.Background(), created.ID); !errors.Is(err, ErrUserNotFound) {
+		t.Errorf("expected deleted user to be gone, got %v", err)
+	}
+}
+
+func TestDelete_NotFound(t *testing.T) {
+	now := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	svc := NewService(&fakeRepo{}, fixedClock(now))
+	if err := svc.Delete(context.Background(), 999); !errors.Is(err, ErrUserNotFound) {
+		t.Errorf("expected ErrUserNotFound, got %v", err)
+	}
+}
+
+func TestDelete_AlreadyDeleted(t *testing.T) {
+	now := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)
+	repo := &fakeRepo{}
+	svc := NewService(repo, fixedClock(now))
+	created, _ := svc.Register(context.Background(), validInput())
+
+	if err := svc.Delete(context.Background(), created.ID); err != nil {
+		t.Fatalf("first Delete: %v", err)
+	}
+	if err := svc.Delete(context.Background(), created.ID); !errors.Is(err, ErrUserNotFound) {
+		t.Errorf("expected ErrUserNotFound on second delete, got %v", err)
 	}
 }
 
